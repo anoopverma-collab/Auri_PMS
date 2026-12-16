@@ -7,6 +7,7 @@ from frappe import _
 from frappe.utils import add_days, cint, flt, getdate, today
 
 from auri_pms.auri_pms.utils import (
+	allow_time_without_allocation,
 	can_create_doctype,
 	get_capabilities,
 	get_descendants,
@@ -16,11 +17,12 @@ from auri_pms.auri_pms.utils import (
 	get_parent_scope,
 	health_cost_projects,
 	is_admin,
+	is_user_enabled,
 	nearest_indicator,
 	pms_project_rows,
 	transition_allowed,
 )
-from auri_pms.permissions import can_see_project
+from auri_pms.permissions import can_see_project_records
 
 MAX_SPRINT_MOVE = 200  # each item is saved with all its rules, so a larger batch would hold a worker too long
 
@@ -104,7 +106,7 @@ def category_link_query(
 ):
 	"""Link query for Work Item.category: the categories of the project (members cannot open Work Item Category itself)."""
 	project = (filters or {}).get("project")
-	if not project or not can_see_project(project):
+	if not project or not can_see_project_records(project):
 		return []
 	return [
 		[n]
@@ -161,7 +163,7 @@ def assignee_query(
 ):
 	"""Link query for Work Item.assigned_to: enabled members whose role has can_be_assigned."""
 	project = (filters or {}).get("project")
-	if not project or not can_see_project(project):
+	if not project or not can_see_project_records(project):
 		return []
 	return frappe.db.sql(
 		"""
@@ -210,6 +212,26 @@ def project_link_query(
 	filters = {"pms_enabled": 1, **(extra if isinstance(extra, dict) else {})}
 	rows = pms_project_rows(
 		filters=filters,
+		or_filters={"name": ["like", _like(txt)], "project_name": ["like", _like(txt)]},
+		fields=["name", "project_name"],
+		order_by="modified desc",
+		limit_start=cint(start),
+		limit_page_length=cint(page_len) or 20,
+	)
+	return [[r.name, r.project_name] for r in rows]
+
+
+@frappe.whitelist()
+def time_project_query(
+	doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict | str | None
+):
+	"""Link query for Time Entry.project: with *Allow Time Logging Without Allocation* ticked every Auri PMS project
+	(only its name is shown, nothing of its records), otherwise the same projects as ``project_link_query``."""
+	if not (allow_time_without_allocation() and is_user_enabled(frappe.session.user)):
+		return project_link_query(doctype, txt, searchfield, start, page_len, filters)
+	rows = frappe.get_all(
+		"Project",
+		filters={"pms_enabled": 1},
 		or_filters={"name": ["like", _like(txt)], "project_name": ["like", _like(txt)]},
 		fields=["name", "project_name"],
 		order_by="modified desc",
@@ -334,10 +356,10 @@ def get_hub_projects() -> list[dict]:
 		order_by="modified desc",
 		limit_page_length=0,
 	)
-	from auri_pms.permissions import can_see_project
+	from auri_pms.permissions import can_see_project_records
 
 	# an ERPNext Projects role sees every Project record, but the Project Hub shows only the projects the user is allocated to
-	projects = [p for p in projects if can_see_project(p.name)]
+	projects = [p for p in projects if can_see_project_records(p.name)]
 	if not projects:
 		return []
 	names = [p.name for p in projects]
@@ -381,9 +403,11 @@ def get_hub_projects() -> list[dict]:
 def get_project_hub(project: str) -> dict:
 	"""Everything the Project Hub shows for one project (visibility rules apply)."""
 	from auri_pms.auri_pms.utils import get_burndown
-	from auri_pms.permissions import can_see_project
+	from auri_pms.permissions import can_see_project_records
 
-	if not frappe.db.exists("Project", {"name": project, "pms_enabled": 1}) or not can_see_project(project):
+	if not frappe.db.exists("Project", {"name": project, "pms_enabled": 1}) or not can_see_project_records(
+		project
+	):
 		frappe.throw(_("You do not have access to {0}").format(project), frappe.PermissionError)
 	info = frappe.db.get_value(
 		"Project",
@@ -569,9 +593,9 @@ def get_project_hub(project: str) -> dict:
 def get_project_health(project: str, period: str = "3m") -> dict:
 	"""Project Health dashboard data for one project (visibility rules apply)."""
 	from auri_pms.auri_pms.health import get_health, health_visible
-	from auri_pms.permissions import can_see_project
+	from auri_pms.permissions import can_see_project_records
 
-	if not frappe.db.exists("Project", project) or not can_see_project(project):
+	if not frappe.db.exists("Project", project) or not can_see_project_records(project):
 		frappe.throw(_("You do not have access to {0}").format(project), frappe.PermissionError)
 	from auri_pms.auri_pms.allocation import project_team
 	from auri_pms.auri_pms.dashboards import notes_summary, project_billing
@@ -633,9 +657,9 @@ def get_project_periods(project: str, ranges: str | list) -> list[dict]:
 			frappe.PermissionError,
 		)
 	from auri_pms.auri_pms.dashboards import project_period_counts
-	from auri_pms.permissions import can_see_project
+	from auri_pms.permissions import can_see_project_records
 
-	if not frappe.db.exists("Project", project) or not can_see_project(project):
+	if not frappe.db.exists("Project", project) or not can_see_project_records(project):
 		frappe.throw(_("You do not have access to {0}").format(project), frappe.PermissionError)
 	return project_period_counts(project, frappe.parse_json(ranges) if isinstance(ranges, str) else ranges)
 
@@ -706,9 +730,9 @@ def get_my_work() -> dict:
 def get_quality(project: str | None = None, period: str = "3m") -> dict:
 	"""Quality dashboard for all visible projects or one project."""
 	from auri_pms.auri_pms.dashboards import get_quality_data
-	from auri_pms.permissions import can_see_project
+	from auri_pms.permissions import can_see_project_records
 
-	if project and (not frappe.db.exists("Project", project) or not can_see_project(project)):
+	if project and (not frappe.db.exists("Project", project) or not can_see_project_records(project)):
 		frappe.throw(_("You do not have access to {0}").format(project), frappe.PermissionError)
 	return get_quality_data(project or None, period)
 

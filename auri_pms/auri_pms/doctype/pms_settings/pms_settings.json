@@ -13,6 +13,7 @@
   "public_project_role",
   "projects_ignore_company_restrictions",
   "validate_project_access",
+  "restrict_records_to_members",
   "allow_time_without_allocation",
   "ticket_rules_section",
   "require_children_closed",
@@ -126,14 +127,21 @@
   },
   {
    "default": "1",
-   "description": "Ticked: a person sees a project, and its work items, releases, sprints, risks, time entries and reports, only when they are a member of it or it is public. Unticked: this membership check is skipped, so everyone with the DocType role sees every project. Disabled users stay blocked, and editing still needs an allocation.",
+   "description": "Ticked: a person sees a Project, in the project lists and pickers, only when they are a member of it or it is public. Unticked: everyone sees every Project. Work items and the other records of a project follow Restrict Records to Project Members.",
    "fieldname": "validate_project_access",
    "fieldtype": "Check",
    "label": "Validate Project Access"
   },
   {
+   "default": "1",
+   "description": "Ticked: a person sees a project's work items, time entries, releases, sprints, risks, reports and dashboard figures only when they are a member of it or it is public. Unticked: this membership check is skipped, so everyone sees the records of every project. Disabled users stay blocked, and editing still needs an allocation.",
+   "fieldname": "restrict_records_to_members",
+   "fieldtype": "Check",
+   "label": "Restrict Records to Project Members"
+  },
+  {
    "default": "0",
-   "description": "Ticked: any enabled user can log, change and delete their own time entries on any project they can see, without being allocated to it. Unticked: only the people allocated to a project (with Can Log Time) log time on it. Other people's entries still need Can Edit Others' Time.",
+   "description": "Ticked: any enabled user can log time on any project, and change and delete their own time entries, without being allocated to it or even able to see its work items. Only time entries are opened: work items and other records stay with Restrict Records to Project Members. Unticked: only the people allocated to a project (with Can Log Time) log time on it. Other people's entries still need Can Edit Others' Time.",
    "fieldname": "allow_time_without_allocation",
    "fieldtype": "Check",
    "label": "Allow Time Logging Without Allocation"
@@ -646,7 +654,7 @@
  ],
  "issingle": 1,
  "istable": 0,
- "modified": "2026-11-23 12:00:00.000000",
+ "modified": "2026-12-16 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Auri PMS",
  "name": "PMS Settings",

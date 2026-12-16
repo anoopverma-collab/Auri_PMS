@@ -190,8 +190,9 @@ def create_default_data() -> None:
 				"default_status": "New",
 				"default_priority": "Normal",
 				"public_project_role": "Reporter",
-				# a Check never saved would be stored as 0, switching these two ticked-by-default settings off
+				# a Check never saved would be stored as 0, switching these ticked-by-default settings off
 				"validate_project_access": 1,
+				"restrict_records_to_members": 1,
 				"projects_ignore_company_restrictions": 1,
 			}
 		)

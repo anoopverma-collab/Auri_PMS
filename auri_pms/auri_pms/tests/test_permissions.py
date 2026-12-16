@@ -6,6 +6,8 @@ import frappe
 from frappe.desk.query_report import run as run_report
 from frappe.desk.search import search_link
 
+from auri_pms import permissions
+from auri_pms.auri_pms.api import time_project_query
 from auri_pms.auri_pms.tests.utils import (
 	DEV,
 	MGR,
@@ -17,6 +19,7 @@ from auri_pms.auri_pms.tests.utils import (
 	ensure_company,
 )
 from auri_pms.auri_pms.utils import can_create_doctype, portfolio_projects, projects_with_capability
+from auri_pms.permissions import can_see_project, can_see_project_records
 
 
 class TestPermissions(TrackerTestCase):
@@ -250,53 +253,112 @@ class TestRoleBoxIsPerProject(TrackerTestCase):
 		self.assertNotIn(on_beta.name, seen)  # Reporter role on Beta: only their own
 
 
-class TestValidateProjectAccess(TrackerTestCase):
-	"""PMS Settings > Validate Project Access: the membership check runs only while it is ticked."""
+class TestRestrictRecordsToMembers(TrackerTestCase):
+	"""PMS Settings > Restrict Records to Project Members: the membership check on a project's records."""
 
 	def setUp(self):
 		super().setUp()
 		self.private = self.new_item(MGR, subject="Alpha private")
-		self.addCleanup(self.set_validate, 1)  # the real default: ticked
+		self.addCleanup(self.set_restrict, 1)  # the real default: ticked
 
-	def set_validate(self, value: int) -> None:
-		frappe.db.set_single_value("PMS Settings", "validate_project_access", value)
+	def set_restrict(self, value: int) -> None:
+		frappe.db.set_single_value("PMS Settings", "restrict_records_to_members", value)
 
 	def names(self, user):
 		with self.as_user(user):
 			return set(frappe.get_list("Work Item", pluck="name", limit_page_length=0))
 
 	def test_ticked_a_non_member_cannot_see_a_private_project(self):
-		self.set_validate(1)
+		self.set_restrict(1)
 		self.assertNotIn(self.private.name, self.names(OUT))
 		self.assertFalse(frappe.has_permission("Work Item", "read", doc=self.private.name, user=OUT))
 
-	def test_a_site_that_never_saved_it_validates(self):
-		frappe.db.delete("Singles", {"doctype": "PMS Settings", "field": "validate_project_access"})
+	def test_a_site_that_never_saved_it_restricts(self):
+		frappe.db.delete("Singles", {"doctype": "PMS Settings", "field": "restrict_records_to_members"})
 		self.assertNotIn(self.private.name, self.names(OUT))
 
 	def test_unticked_a_non_member_sees_the_private_project(self):
-		self.set_validate(0)
+		self.set_restrict(0)
 		self.assertIn(self.private.name, self.names(OUT))
 		self.assertTrue(frappe.has_permission("Work Item", "read", doc=self.private.name, user=OUT))
 
 	def test_unticked_a_non_member_still_cannot_change_it(self):
-		self.set_validate(0)
+		self.set_restrict(0)
 		self.assertFalse(frappe.has_permission("Work Item", "write", doc=self.private.name, user=OUT))
 
 	def test_ticked_the_dashboards_list_only_member_projects(self):
-		self.set_validate(1)
+		self.set_restrict(1)
 		with self.as_user(OUT):
 			self.assertNotIn(self.ALP, portfolio_projects())
 
 	def test_unticked_the_dashboards_list_every_project(self):
-		self.set_validate(0)
+		self.set_restrict(0)
 		with self.as_user(OUT):
 			self.assertIn(self.ALP, portfolio_projects())
 
 	def test_unticked_a_non_member_still_has_no_health_cost_tab(self):
-		self.set_validate(0)
+		self.set_restrict(0)
 		with self.as_user(OUT):
 			self.assertEqual(projects_with_capability("can_see_health_cost"), [])
+
+	def test_ticked_a_non_member_cannot_open_the_project_figures(self):
+		self.set_restrict(1)
+		with self.as_user(OUT):
+			self.assertFalse(can_see_project_records(self.ALP))
+
+
+class TestValidateProjectAccess(TrackerTestCase):
+	"""PMS Settings > Validate Project Access: the membership check on the Project record only."""
+
+	def setUp(self):
+		super().setUp()
+		self.private = self.new_item(MGR, subject="Alpha private")
+		self.addCleanup(self.set_validate, 1)  # the real default: ticked
+		self.addCleanup(self.set_restrict, 1)
+
+	def set_validate(self, value: int) -> None:
+		frappe.db.set_single_value("PMS Settings", "validate_project_access", value)
+
+	def set_restrict(self, value: int) -> None:
+		frappe.db.set_single_value("PMS Settings", "restrict_records_to_members", value)
+
+	def test_ticked_a_non_member_cannot_see_a_private_project(self):
+		self.set_validate(1)
+		self.assertFalse(frappe.has_permission("Project", "read", doc=self.ALP, user=OUT))
+		self.assertFalse(can_see_project(self.ALP, OUT))
+
+	def test_a_site_that_never_saved_it_validates(self):
+		frappe.db.delete("Singles", {"doctype": "PMS Settings", "field": "validate_project_access"})
+		self.assertFalse(can_see_project(self.ALP, OUT))
+
+	def test_unticked_a_non_member_sees_the_project(self):
+		self.set_validate(0)
+		self.assertTrue(can_see_project(self.ALP, OUT))
+
+	def test_unticked_the_records_stay_hidden_while_they_are_restricted(self):
+		self.set_validate(0)
+		self.set_restrict(1)
+		with self.as_user(OUT):
+			names = set(frappe.get_list("Work Item", pluck="name", limit_page_length=0))
+			self.assertNotIn(self.private.name, names)
+			self.assertFalse(can_see_project_records(self.ALP))
+			self.assertNotIn(self.ALP, portfolio_projects())
+		self.assertFalse(frappe.has_permission("Work Item", "read", doc=self.private.name, user=OUT))
+
+	def test_unticked_every_record_keeps_its_membership_filter(self):
+		self.set_validate(0)
+		self.set_restrict(1)
+		for query in (
+			permissions.work_item_query,
+			permissions.time_entry_query,
+			permissions.release_query,
+			permissions.sprint_query,
+			permissions.risk_register_query,
+			permissions.status_report_query,
+			permissions.snapshot_query,
+		):
+			self.assertIn("tabProject Member", query(OUT), query.__name__)
+		self.assertEqual(permissions.project_query(OUT), "")  # the Project record itself is open
 
 
 class TestAllowTimeWithoutAllocation(TrackerTestCase):
@@ -305,8 +367,10 @@ class TestAllowTimeWithoutAllocation(TrackerTestCase):
 	def setUp(self):
 		super().setUp()
 		self.item = self.new_item(MGR, subject="Alpha work")
-		frappe.db.set_single_value("PMS Settings", "validate_project_access", 0)  # OUT can see the project
-		self.addCleanup(frappe.db.set_single_value, "PMS Settings", "validate_project_access", 1)
+		frappe.db.set_single_value(
+			"PMS Settings", "restrict_records_to_members", 0
+		)  # OUT can see the project
+		self.addCleanup(frappe.db.set_single_value, "PMS Settings", "restrict_records_to_members", 1)
 		self.addCleanup(self.set_allow, 0)  # the real default: unticked
 
 	def set_allow(self, value: int) -> None:
@@ -360,3 +424,59 @@ class TestAllowTimeWithoutAllocation(TrackerTestCase):
 		self.set_allow(1)
 		with self.as_user(OUT):
 			self.assertTrue(can_create_doctype("Time Entry"))
+
+
+class TestTimeOnAnyProject(TrackerTestCase):
+	"""Allow Time Logging Without Allocation opens time entries only: the project's other records stay restricted."""
+
+	def setUp(self):
+		super().setUp()
+		self.item = self.new_item(MGR, subject="Alpha work")
+		frappe.db.set_single_value("PMS Settings", "restrict_records_to_members", 1)
+		self.addCleanup(self.set_allow, 0)  # the real default: unticked
+		self.set_allow(1)
+
+	def set_allow(self, value: int) -> None:
+		frappe.db.set_single_value("PMS Settings", "allow_time_without_allocation", value)
+		frappe.clear_document_cache("PMS Settings", "PMS Settings")
+
+	def test_a_non_member_logs_time_on_a_project_they_cannot_see(self):
+		entry = self.logged_time(OUT, project=self.ALP)
+		self.assertEqual((entry.user, entry.project), (OUT, self.ALP))
+
+	def test_the_non_member_sees_and_changes_their_own_entry(self):
+		entry = self.logged_time(OUT, project=self.ALP)
+		with self.as_user(OUT):
+			self.assertIn(entry.name, frappe.get_list("Time Entry", pluck="name", limit_page_length=0))
+		self.assertTrue(frappe.has_permission("Time Entry", "read", doc=entry.name, user=OUT))
+		self.save_as(OUT, entry, hours=2)
+		with self.as_user(OUT):
+			frappe.delete_doc("Time Entry", entry.name)
+		self.assertFalse(frappe.db.exists("Time Entry", entry.name))
+
+	def test_the_non_member_does_not_see_other_peoples_time(self):
+		theirs = self.logged_time(MGR, self.item.name)
+		with self.as_user(OUT):
+			self.assertNotIn(theirs.name, frappe.get_list("Time Entry", pluck="name", limit_page_length=0))
+		self.assertFalse(frappe.has_permission("Time Entry", "read", doc=theirs.name, user=OUT))
+
+	def test_the_other_records_stay_hidden(self):
+		self.logged_time(OUT, project=self.ALP)
+		with self.as_user(OUT):
+			self.assertNotIn(self.item.name, frappe.get_list("Work Item", pluck="name", limit_page_length=0))
+		self.assertFalse(frappe.has_permission("Work Item", "read", doc=self.item.name, user=OUT))
+
+	def test_the_time_project_picker_lists_every_project(self):
+		with self.as_user(OUT):
+			rows = time_project_query("Project", "", "name", 0, 100, None)
+		self.assertIn(self.ALP, [r[0] for r in rows])
+
+	def test_unticked_the_picker_and_the_check_are_back_to_members(self):
+		self.set_allow(0)
+		with self.as_user(OUT):
+			self.assertNotIn(
+				self.ALP, [r[0] for r in time_project_query("Project", "", "name", 0, 100, None)]
+			)
+		self.assertThrows(
+			"not allowed to log time", lambda: self.logged_time(OUT, project=self.ALP), frappe.ValidationError
+		)

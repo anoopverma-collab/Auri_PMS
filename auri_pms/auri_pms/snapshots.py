@@ -77,10 +77,10 @@ def monthly() -> None:
 @frappe.whitelist()
 def take_project_snapshot(project: str) -> str:
 	"""Save a snapshot now (the *Save snapshot* button on the project page)."""
-	from auri_pms.permissions import can_see_project
+	from auri_pms.permissions import can_see_project_records
 
 	frappe.has_permission(DOCTYPE, "create", throw=True)
-	if not can_see_project(project):
+	if not can_see_project_records(project):
 		frappe.throw(_("You do not have access to {0}").format(project), frappe.PermissionError)
 	return take_snapshot(project, "Manual")
 
