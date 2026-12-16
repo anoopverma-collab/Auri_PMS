@@ -20,20 +20,32 @@ from auri_pms.auri_pms.utils import (
 	is_admin,
 	is_allocated,
 	is_user_enabled,
+	restrict_records_to_members,
 	validate_project_access,
 )
 
 
 def _project_scope(user: str, column: str) -> str:
-	"""Return an SQL condition limiting ``column`` (a project name column) to projects ``user`` can see.
+	"""SQL condition limiting ``column`` (a project name column) to the projects ``user`` sees as Project records.
 
-	Returns an empty string when the user is unrestricted and ``1=0`` when the user is disabled.
-	"""
+	Follows *Validate Project Access*. Records that belong to a project use ``_record_scope`` instead."""
+	return _scope(user, column, validate_project_access())
+
+
+def _record_scope(user: str, column: str) -> str:
+	"""Like ``_project_scope`` for the records of a project (work items, time, releases ...).
+
+	Follows *Restrict Records to Project Members*, so a project can be listed to everyone while its records are not."""
+	return _scope(user, column, restrict_records_to_members())
+
+
+def _scope(user: str, column: str, members_only: bool) -> str:
+	"""Empty string when the user is unrestricted, ``1=0`` when the user is disabled."""
 	if is_admin(user):
 		return ""
 	if not is_user_enabled(user):
 		return "(1=0)"
-	if not validate_project_access():
+	if not members_only:
 		return ""
 	quoted = frappe.db.escape(user)
 	return (
@@ -44,13 +56,22 @@ def _project_scope(user: str, column: str) -> str:
 
 
 def can_see_project(project: str | None, user: str | None = None) -> bool:
-	"""Return True if ``user`` may VIEW ``project``: an admin, a member, or anyone for a public project (editing needs allocation)."""
+	"""True if ``user`` may VIEW the Project record: an admin, a member, or anyone for a public project."""
+	return _can_see(project, user, validate_project_access())
+
+
+def can_see_project_records(project: str | None, user: str | None = None) -> bool:
+	"""True if ``user`` may VIEW the records of ``project`` (its work items, time, risks and the figures built from them)."""
+	return _can_see(project, user, restrict_records_to_members())
+
+
+def _can_see(project: str | None, user: str | None, members_only: bool) -> bool:
 	user = user or frappe.session.user
 	if is_admin(user):
 		return True
 	if not project or not is_user_enabled(user):
 		return False
-	if not validate_project_access() or get_member_role(project, user):
+	if not members_only or get_member_role(project, user):
 		return True
 	return bool(
 		cint(frappe.db.get_value("Project", project, "is_public"))
@@ -73,7 +94,7 @@ def work_item_query(user: str | None = None, doctype: str | None = None) -> str:
 	unticked the member sees only the Work Items assigned to them (Assigned To or Additional Assignees) or raised
 	by them (Author). Admins, and a public project the user is not a member of, are unchanged."""
 	user = user or frappe.session.user
-	scope = _project_scope(user, "`tabWork Item`.project")
+	scope = _record_scope(user, "`tabWork Item`.project")
 	if not scope or not is_user_enabled(user):
 		return scope
 	quoted = frappe.db.escape(user)
@@ -92,7 +113,7 @@ def work_item_query(user: str | None = None, doctype: str | None = None) -> str:
 
 def sees_only_own_work_items(project: str | None, user: str) -> bool:
 	"""True when ``user`` is a member of ``project`` whose Project Role may see only the Work Items assigned to them."""
-	if not project or is_admin(user) or not validate_project_access():
+	if not project or is_admin(user) or not restrict_records_to_members():
 		return False
 	if not get_member_role(project, user):
 		return False
@@ -101,27 +122,33 @@ def sees_only_own_work_items(project: str | None, user: str) -> bool:
 
 def release_query(user: str | None = None, doctype: str | None = None) -> str:
 	"""permission_query_conditions for Release."""
-	return _project_scope(user or frappe.session.user, "`tabRelease`.project")
+	return _record_scope(user or frappe.session.user, "`tabRelease`.project")
 
 
 def risk_register_query(user: str | None = None, doctype: str | None = None) -> str:
 	"""permission_query_conditions for Risk Register."""
-	return _project_scope(user or frappe.session.user, "`tabRisk Register`.project")
+	return _record_scope(user or frappe.session.user, "`tabRisk Register`.project")
 
 
 def time_entry_query(user: str | None = None, doctype: str | None = None) -> str:
-	"""permission_query_conditions for Time Entry."""
-	return _project_scope(user or frappe.session.user, "`tabTime Entry`.project")
+	"""permission_query_conditions for Time Entry.
+
+	With *Allow Time Logging Without Allocation* ticked, a person also sees their own entries on any project."""
+	user = user or frappe.session.user
+	scope = _record_scope(user, "`tabTime Entry`.project")
+	if not scope or not allow_time_without_allocation() or not is_user_enabled(user):
+		return scope
+	return f"({scope} or `tabTime Entry`.user = {frappe.db.escape(user)})"
 
 
 def sprint_query(user: str | None = None, doctype: str | None = None) -> str:
 	"""permission_query_conditions for Sprint."""
-	return _project_scope(user or frappe.session.user, "`tabSprint`.project")
+	return _record_scope(user or frappe.session.user, "`tabSprint`.project")
 
 
 def status_report_query(user: str | None = None, doctype: str | None = None) -> str:
 	"""permission_query_conditions for Project Status Report."""
-	return _project_scope(user or frappe.session.user, "`tabProject Status Report`.project")
+	return _record_scope(user or frappe.session.user, "`tabProject Status Report`.project")
 
 
 def project_module_query(user: str | None = None, doctype: str | None = None) -> str:
@@ -132,7 +159,7 @@ def project_module_query(user: str | None = None, doctype: str | None = None) ->
 
 def snapshot_query(user: str | None = None, doctype: str | None = None) -> str:
 	"""permission_query_conditions for Project Dashboard Snapshot."""
-	return _project_scope(user or frappe.session.user, "`tabProject Dashboard Snapshot`.project")
+	return _record_scope(user or frappe.session.user, "`tabProject Dashboard Snapshot`.project")
 
 
 def category_query(user: str | None = None, doctype: str | None = None) -> str:
@@ -170,7 +197,7 @@ def _has_project_permission(doc, ptype: str | None, user: str | None, project_fi
 		return True
 	if ptype in CHANGE_TYPES and not is_allocated(project, user):
 		return False
-	return can_see_project(project, user)
+	return can_see_project_records(project, user)
 
 
 def project_has_permission(doc, ptype: str | None = None, user: str | None = None, **kwargs) -> bool:
@@ -218,10 +245,11 @@ def risk_register_has_permission(doc, ptype: str | None = None, user: str | None
 def time_entry_has_permission(doc, ptype: str | None = None, user: str | None = None, **kwargs) -> bool:
 	"""has_permission hook for Time Entry.
 
-	With *Allow Time Logging Without Allocation* ticked, an enabled user may also change and delete their own entries."""
+	With *Allow Time Logging Without Allocation* ticked, an enabled user may also read, change and delete their own
+	entries on any project, even one whose other records they cannot see."""
 	user = user or frappe.session.user
-	if ptype in CHANGE_TYPES and doc.get("user") == user and allow_time_without_allocation():
-		return is_user_enabled(user) and can_see_project(doc.get("project"), user)
+	if doc.get("user") == user and ptype != "create" and allow_time_without_allocation():
+		return is_user_enabled(user)
 	return _has_project_permission(doc, ptype, user)
 
 

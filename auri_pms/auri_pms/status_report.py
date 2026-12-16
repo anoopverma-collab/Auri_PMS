@@ -30,7 +30,7 @@ from auri_pms.auri_pms.health import (
 )
 from auri_pms.auri_pms.risk import client_risks
 from auri_pms.auri_pms.utils import get_enabled_statuses, get_settings, has_capability, setting
-from auri_pms.permissions import can_see_project
+from auri_pms.permissions import can_see_project_records
 
 MAX_RANGE_DAYS = 366
 MAX_RECIPIENTS = 20
@@ -113,7 +113,7 @@ def build_report(
 	The tickets in ``include`` (names, or a dict of name -> note for the client) are listed in an extra
 	"Additional tickets" section whatever their state. ``ticket_notes`` (name -> note) puts a note for the client under
 	those tickets wherever the report lists them."""
-	if not frappe.db.exists("Project", project) or not can_see_project(project):
+	if not frappe.db.exists("Project", project) or not can_see_project_records(project):
 		frappe.throw(_("You do not have access to {0}").format(project), frappe.PermissionError)
 	start, end = getdate(from_date), getdate(to_date)
 	if end < start:
